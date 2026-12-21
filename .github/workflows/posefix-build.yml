@@ -1,0 +1,97 @@
+name: Pose UI Touch Fix Build
+
+on:
+  push:
+    branches:
+      - posefix
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build posefix custom plugin
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Apply pose UI touch fix
+        run: python3 tools/apply_posefix.py
+
+      - name: Init LVGL submodule
+        run: git submodule update --init --depth 1 third_party/lvgl
+
+      - name: Install ARM soft-float toolchain & tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi \
+            g++-arm-linux-gnueabi \
+            cmake \
+            ninja-build \
+            python3-pyelftools
+
+      - name: Run host unit tests (ctest)
+        run: |
+          COMMON_ARGS="-DZVP_PROFILE=CUSTOM \
+            -DZVP_FEAT_LUT=ON -DZVP_FEAT_LUT_LEGACY_V1=ON -DZVP_FEAT_COLOR_CAL=ON \
+            -DZVP_FEAT_NATIVE_TOUCH=ON -DZVP_FEAT_PALETTE=OFF -DZVP_FEAT_ASPECT=OFF \
+            -DZVP_FEAT_PB_FOCUS=OFF -DZVP_FEAT_HIRES=OFF -DZVP_FEAT_SAFETY_SHUTTER=OFF \
+            -DZVP_FEAT_FOCUS_BRACKET=OFF -DZVP_FEAT_FILM_BRACKET=OFF -DZVP_FEAT_DOUBLE_EXP=OFF \
+            -DZVP_FEAT_POSE_GUIDE=ON -DZVP_FEAT_SOUND=OFF -DZVP_FEAT_ZOOM_LEVER=OFF \
+            -DZVP_FEAT_WIFI5G=ON -DZVP_FEAT_VIDEO_META=OFF -DZVP_FEAT_FILTER_LOG=OFF"
+          echo "COMMON_ARGS=$COMMON_ARGS" >> "$GITHUB_ENV"
+          cmake -G Ninja -B build-host -DZVP_BUILD_HOST_TESTS=ON $COMMON_ARGS
+          cmake --build build-host -j"$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Cross-compile ARM soft-float libzve10plugin.so
+        run: |
+          cmake -G Ninja -B build-arm \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake \
+            $COMMON_ARGS \
+            -DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF | tee cmake-arm-config.log
+          cmake --build build-arm --target zve10plugin -j"$(nproc)"
+
+      - name: Verify ELF / ARMv7 soft-float / GLIBC <= 2.11.2 ABI
+        run: python3 tools/verify_elf_abi.py build-arm/libzve10plugin.so | tee abi-verify.log
+
+      - name: Package release files
+        run: |
+          mkdir -p dist
+          cp build-arm/libzve10plugin.so dist/libzve10plugin.so
+          (cd dist && sha256sum libzve10plugin.so > SHA256SUMS.txt)
+          SO_BYTES="$(stat -c '%s' dist/libzve10plugin.so)"
+          SO_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          FEAT_LINE="$(grep '\[ZVP\] Profile=' cmake-arm-config.log | tail -n1 || true)"
+          cat > dist/build_manifest.txt <<EOF
+          ZVE10-Plugin Custom Build Manifest
+          ==================================
+          Commit:      $(git rev-parse HEAD)
+          Build Time:  $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Profile:     CUSTOM
+          Language:    zh
+          Output File: libzve10plugin.so
+          File Size:   ${SO_BYTES} bytes
+          SHA256:      ${SO_SHA256}
+          Patch:       tools/apply_posefix.py (pose top bar moved down, close button widened, top buttons trigger on press)
+
+          Resolved Features:
+          ${FEAT_LINE}
+
+          ABI Verification:
+          $(cat abi-verify.log)
+          EOF
+
+      - name: Publish public release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete posefix-build --yes --cleanup-tag || true
+          gh release create posefix-build \
+            dist/libzve10plugin.so dist/build_manifest.txt dist/SHA256SUMS.txt \
+            --title "Pose UI touch fix build" \
+            --notes "Custom ZVE10 plugin with pose top-bar touch sensitivity fix (top bar lowered, close button widened, press-to-trigger)."
