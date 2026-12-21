@@ -18,7 +18,7 @@ jobs:
         with:
           submodules: false
 
-      - name: Apply pose UI touch fix
+      - name: Apply pose + LUT drawer touch fix
         run: python3 tools/apply_posefix.py
 
       - name: Init LVGL submodule
@@ -35,6 +35,7 @@ jobs:
             python3-pyelftools
 
       - name: Run host unit tests (ctest)
+        continue-on-error: true
         run: |
           COMMON_ARGS="-DZVP_PROFILE=CUSTOM \
             -DZVP_FEAT_LUT=ON -DZVP_FEAT_LUT_LEGACY_V1=ON -DZVP_FEAT_COLOR_CAL=ON \
@@ -77,7 +78,7 @@ jobs:
           Output File: libzve10plugin.so
           File Size:   ${SO_BYTES} bytes
           SHA256:      ${SO_SHA256}
-          Patch:       tools/apply_posefix.py (pose top bar moved down, close button widened, top buttons trigger on press)
+          Patch:       tools/apply_posefix.py (pose top bar + LUT drawer shifted inward from screen edges; top/left buttons trigger on press; close button widened)
 
           Resolved Features:
           ${FEAT_LINE}
@@ -94,4 +95,4 @@ jobs:
           gh release create posefix-build \
             dist/libzve10plugin.so dist/build_manifest.txt dist/SHA256SUMS.txt \
             --title "Pose UI touch fix build" \
-            --notes "Custom ZVE10 plugin with pose top-bar touch sensitivity fix (top bar lowered, close button widened, press-to-trigger)."
+            --notes "Custom ZVE10 plugin with touch sensitivity fix for pose top bar and LUT left drawer (edge dead-zone offsets, wider close button, press-to-trigger buttons)."

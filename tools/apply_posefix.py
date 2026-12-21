@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Patch ZVE10-Plugin pose top bar: lower bar, widen close button, trigger top buttons on press."""
+"""Patch ZVE10-Plugin touch UI: pose top bar + LUT drawer edge controls."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 RUNTIME = ROOT / "include" / "zvp_runtime.h"
 POSE = ROOT / "src" / "ui" / "page_pose.c"
+LUT = ROOT / "src" / "ui" / "overlay_lut_drawer.c"
+INPUT = ROOT / "src" / "zvp_input_hook.c"
 
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:
@@ -119,6 +121,132 @@ static lv_obj_t *make_pose_bar_btn(lv_obj_t *parent, int32_t x, int32_t y,
         "top bar buttons",
     )
     POSE.write_text(pose, encoding="utf-8")
+
+    lut = LUT.read_text(encoding="utf-8")
+    lut = replace_once(
+        lut,
+        "    ZVP_DRW_RULER_W        = 300,\n    ZVP_DRW_RULER_CENTER_X = 150,",
+        "    ZVP_DRW_RULER_W        = 284,\n    ZVP_DRW_RULER_CENTER_X = 142,",
+        "LUT ruler width",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, ud);",
+        "    /* 顶部分类/品牌键改为按下即触发，避免边缘触控松手判定不稳定 */\n"
+        "    lv_obj_add_event_cb(btn, cb, LV_EVENT_PRESSED, ud);",
+        "LUT top bar trigger",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.top_bar, 0, 0);\n    lv_obj_set_size(s_drw.top_bar, 108, 56);",
+        "    /* 整体离屏幕边缘留 8px，避开面板顶边触控死区 */\n"
+        "    lv_obj_set_pos(s_drw.top_bar, 8, 8);\n    lv_obj_set_size(s_drw.top_bar, 108, 56);",
+        "LUT top bar pos",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.left_panel, 0, 56);\n    lv_obj_set_size(s_drw.left_panel, 108, 372);",
+        "    lv_obj_set_pos(s_drw.left_panel, 8, 64);\n    lv_obj_set_size(s_drw.left_panel, 108, 364);",
+        "LUT left panel pos/size",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_size(s_drw.list, 107, 322);",
+        "    lv_obj_set_size(s_drw.list, 107, 314);",
+        "LUT list height",
+    )
+    lut = replace_once(
+        lut,
+        "        lv_obj_add_event_cb(row, on_row_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);",
+        "        lv_obj_add_event_cb(row, on_row_clicked, LV_EVENT_PRESSED, (void *)(uintptr_t)i);",
+        "LUT row trigger",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.btn_off, 0, 322);",
+        "    lv_obj_set_pos(s_drw.btn_off, 0, 314);",
+        "LUT off button y",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_add_event_cb(s_drw.btn_off, on_off_clicked, LV_EVENT_CLICKED, NULL);",
+        "    lv_obj_add_event_cb(s_drw.btn_off, on_off_clicked, LV_EVENT_PRESSED, NULL);",
+        "LUT off trigger",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.btn_fav_float, 540, 338);",
+        "    lv_obj_set_pos(s_drw.btn_fav_float, 532, 338);",
+        "LUT fav float x",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_add_event_cb(s_drw.btn_fav_float, on_fav_float_clicked, LV_EVENT_CLICKED, NULL);",
+        "    lv_obj_add_event_cb(s_drw.btn_fav_float, on_fav_float_clicked, LV_EVENT_PRESSED, NULL);",
+        "LUT fav float trigger",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.ruler_bar, 108, 338);\n    lv_obj_set_size(s_drw.ruler_bar, 532, 40);",
+        "    lv_obj_set_pos(s_drw.ruler_bar, 116, 338);\n    lv_obj_set_size(s_drw.ruler_bar, 524, 40);",
+        "LUT ruler bar pos/size",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_add_event_cb(s_drw.btn_single_rst, on_single_reset_clicked, LV_EVENT_CLICKED, NULL);",
+        "    lv_obj_add_event_cb(s_drw.btn_single_rst, on_single_reset_clicked, LV_EVENT_PRESSED, NULL);",
+        "LUT single reset trigger",
+    )
+    lut = replace_once(
+        lut,
+        "        lv_obj_add_event_cb(sb, on_soft_seg_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);",
+        "        lv_obj_add_event_cb(sb, on_soft_seg_clicked, LV_EVENT_PRESSED, (void *)(uintptr_t)i);",
+        "LUT soft seg trigger",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.btn_group_rst, 432, 1);",
+        "    lv_obj_set_pos(s_drw.btn_group_rst, 416, 1);",
+        "LUT group reset x",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_add_event_cb(s_drw.btn_group_rst, on_group_reset_clicked, LV_EVENT_CLICKED, NULL);",
+        "    lv_obj_add_event_cb(s_drw.btn_group_rst, on_group_reset_clicked, LV_EVENT_PRESSED, NULL);",
+        "LUT group reset trigger",
+    )
+    lut = replace_once(
+        lut,
+        "    lv_obj_set_pos(s_drw.fine_dock, 108, 378);\n    lv_obj_set_size(s_drw.fine_dock, 532, 50);",
+        "    lv_obj_set_pos(s_drw.fine_dock, 116, 378);\n    lv_obj_set_size(s_drw.fine_dock, 524, 50);",
+        "LUT fine dock pos/size",
+    )
+    lut = replace_once(
+        lut,
+        "        lv_obj_add_event_cb(tile, on_fine_tile_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);",
+        "        lv_obj_add_event_cb(tile, on_fine_tile_clicked, LV_EVENT_PRESSED, (void *)(uintptr_t)i);",
+        "LUT fine tile trigger",
+    )
+    lut = replace_once(
+        lut,
+        "        zvp_ui_set_size_if_changed(s_drw.top_bar, s_drw.top_expanded ? 640 : 108, 56);",
+        "        zvp_ui_set_size_if_changed(s_drw.top_bar, s_drw.top_expanded ? 632 : 108, 56);",
+        "LUT top bar expanded width",
+    )
+    LUT.write_text(lut, encoding="utf-8")
+
+    inp = INPUT.read_text(encoding="utf-8")
+    inp = replace_once(
+        inp,
+        "                bool in_ruler = st->lut_ruler_active &&\n"
+        "                                x >= 108 && x <= (ZVP_SCREEN_WIDTH - 1) &&\n"
+        "                                y >= 338 && y <= 378;",
+        "                bool in_ruler = st->lut_ruler_active &&\n"
+        "                                x >= 116 && x <= (ZVP_SCREEN_WIDTH - 1) &&\n"
+        "                                y >= 338 && y <= 378;",
+        "input ruler hit x",
+    )
+    INPUT.write_text(inp, encoding="utf-8")
     print("[posefix] patch applied successfully")
 
 
