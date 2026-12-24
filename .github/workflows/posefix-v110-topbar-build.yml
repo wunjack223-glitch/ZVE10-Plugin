@@ -1,0 +1,129 @@
+name: PoseV2 + Touch Fix + Collapsible Top Bar Build
+
+on:
+  push:
+    branches:
+      - posefix-v110
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build v1.1.0 Pose V2 touch-fix + top bar plugin
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: work
+    steps:
+      - name: Checkout fork control files
+        uses: actions/checkout@v4
+        with:
+          path: forkctl
+          submodules: false
+
+      - name: Checkout upstream v1.1.0 base
+        uses: actions/checkout@v4
+        with:
+          repository: nolan2628/ZVE10-Plugin
+          ref: c45a18773108819836d9494c8ced6bd5c639a715
+          path: work
+          submodules: false
+
+      - name: Apply touch fix + top bar patch
+        run: cat "$GITHUB_WORKSPACE/forkctl/tools/posefix_v110_topbar.patch.xz.b64."* | base64 -d | xz -dc | git apply -
+
+      - name: Init LVGL submodule
+        run: git submodule update --init --depth 1 third_party/lvgl
+
+      - name: Install ARM soft-float toolchain & tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi \
+            g++-arm-linux-gnueabi \
+            cmake \
+            ninja-build \
+            python3-pyelftools
+
+      - name: Run host unit tests (ctest, strict)
+        run: |
+          COMMON_ARGS="-DZVP_PROFILE=CUSTOM \
+            -DZVP_FEAT_LUT=ON -DZVP_FEAT_LUT_LEGACY_V1=ON -DZVP_FEAT_COLOR_CAL=ON \
+            -DZVP_FEAT_NATIVE_TOUCH=ON -DZVP_FEAT_PALETTE=OFF -DZVP_FEAT_ASPECT=OFF \
+            -DZVP_FEAT_PB_FOCUS=OFF -DZVP_FEAT_HIRES=OFF -DZVP_FEAT_SAFETY_SHUTTER=OFF \
+            -DZVP_FEAT_FOCUS_BRACKET=OFF -DZVP_FEAT_FILM_BRACKET=OFF -DZVP_FEAT_DOUBLE_EXP=OFF \
+            -DZVP_FEAT_POSE_GUIDE=ON -DZVP_FEAT_SOUND=OFF -DZVP_FEAT_ZOOM_LEVER=OFF \
+            -DZVP_FEAT_WIFI5G=ON -DZVP_FEAT_FILE_SHARE=OFF -DZVP_FEAT_VIDEO_META=OFF \
+            -DZVP_FEAT_FILTER_LOG=OFF -DZVP_FEAT_REC_LOCK=OFF"
+          echo "COMMON_ARGS=$COMMON_ARGS" >> "$GITHUB_ENV"
+          cmake -G Ninja -B build-host -DZVP_BUILD_HOST_TESTS=ON $COMMON_ARGS
+          cmake --build build-host -j"$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Cross-compile ARM soft-float libzve10plugin.so
+        run: |
+          cmake -G Ninja -B build-arm \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake \
+            $COMMON_ARGS \
+            -DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF \
+            -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF | tee cmake-arm-config.log
+          cmake --build build-arm --target zve10plugin -j"$(nproc)"
+
+      - name: Verify ELF / ARMv7 soft-float / GLIBC <= 2.11.2 ABI
+        run: python3 tools/verify_elf_abi.py build-arm/libzve10plugin.so | tee abi-verify.log
+
+      - name: Package release files
+        run: |
+          mkdir -p dist
+          cp build-arm/libzve10plugin.so dist/libzve10plugin.so
+          (cd dist && sha256sum libzve10plugin.so > SHA256SUMS.txt)
+          SO_BYTES="$(stat -c '%s' dist/libzve10plugin.so)"
+          SO_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          FEAT_LINE="$(grep '\[ZVP\] Profile=' cmake-arm-config.log | tail -n1 || true)"
+          cat > dist/build_manifest.txt <<EOF
+          ZVE10-Plugin Custom Build Manifest
+          ==================================
+          Base:         upstream main c45a187 (v1.1.0 Pose Guide V2)
+          Base Commit:  $(git rev-parse HEAD)
+          Patch Commit: ${GITHUB_SHA}
+          Build Time:   $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Profile:      CUSTOM
+          Language:     zh
+          Output File:  libzve10plugin.so
+          File Size:    ${SO_BYTES} bytes
+          SHA256:       ${SO_SHA256}
+
+          Changes:
+          - Pose Guide V2: full-screen non-clickable outline overlay retained.
+          - NEW: collapsible top bar. Default is a 136x36 centered handle; tap to expand
+            an inset 616x44 bar with < Prev / angle / Next > / Grid / Hide / Close.
+            All controls use PRESSED; touches outside registered float rects pass through.
+          - NEW: shooting 2x3 gallery can switch pose pack (Pack button) and choose poses;
+            thumbnails allocate only while open and release on close.
+          - Keeps lever W/T pose cycling and C1 pose subpage unchanged.
+          - LUT drawer inset 12px from top/left/right edges; rows 48px tall; wider off key.
+          - Drawer controls trigger on PRESSED for reliable touch response.
+          - Edge swipe zone widened to 72px; threshold 26px; vertical tolerance dy<=dx+18;
+            small reverse jitter tolerated; UP-only final-coordinate fallback; 180deg supported.
+          - Ruler hot zone aligned to inset layout (124..628, 338..378).
+
+          Resolved Features:
+          ${FEAT_LINE}
+
+          ABI Verification:
+          $(cat abi-verify.log)
+          EOF
+
+      - name: Publish public release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPO="$GITHUB_REPOSITORY"
+          gh release delete posefix-v110-topbar-build --repo "$REPO" --yes --cleanup-tag || true
+          gh release create posefix-v110-topbar-build \
+            dist/libzve10plugin.so dist/build_manifest.txt dist/SHA256SUMS.txt \
+            --repo "$REPO" \
+            --title "ZV-E10 v1.1.0 Pose V2 + touch fix + collapsible top bar" \
+            --notes "Based on upstream v1.1.0 (Pose Guide V2). Keeps 6-feature custom set, lever pose cycling and C1 subpage; adds a safely collapsible top bar and shooting gallery (with pack switch). LUT drawer and edge swipe touch fixes retained."
