@@ -118,6 +118,20 @@ jobs:
           print("Added Traditional Chinese argument to", len(inserts), "ZVP_TR calls in page_pose.c")
           assert len(inserts) == 15, len(inserts)
 
+          # Upstream v1.1.2 builds capture_probe.c unconditionally, but the P6 clip
+          # helpers are only declared/defined when ZVP_FEAT_VIDEO_META is enabled.
+          # Keep our CUSTOM build (VIDEO_META=OFF) link-clean with an empty stub.
+          cp = Path("src/zvp_capture_probe.c")
+          cs = cp.read_text()
+          head = "static zvp_clip_baseline_t g_p6_base;\nstatic volatile uint32_t g_p6_base_ready;\nstatic volatile uint32_t g_p6_thread_busy;\n"
+          assert head in cs
+          cs = cs.replace(head, "#if ZVP_FEAT_VIDEO_META\n" + head, 1)
+          tail = "    (void)pthread_detach(th);\n}\n\nstatic volatile uint32_t g_p6_other_calls;"
+          assert tail in cs
+          cs = cs.replace(tail, "    (void)pthread_detach(th);\n}\n#else\nvoid zvp_p6_on_enterrec(void) {}\n#endif\n\nstatic volatile uint32_t g_p6_other_calls;", 1)
+          cp.write_text(cs)
+          print("Guarded P6 clip probe with ZVP_FEAT_VIDEO_META")
+
           # v1.1.2 already carries the ZOOM_LEVER/REC_LOCK guard that the old patch rejected.
           for r in Path(".").rglob("*.rej"):
               r.unlink()
@@ -247,7 +261,7 @@ jobs:
               echo "::group::$f"
               tail -n 50 "$GITHUB_WORKSPACE/$f"
               echo "::endgroup::"
-              grep -E 'error:|Error|FAILED|Failed|Assertion|warning:' "$GITHUB_WORKSPACE/$f" | tail -n 6 | while IFS= read -r line; do
+              grep -E 'error:|Error|FAILED|Failed|Assertion|warning:|\[失败\]|FAIL' "$GITHUB_WORKSPACE/$f" | tail -n 8 | while IFS= read -r line; do
                 echo "::error::$f: $line"
               done
             fi
