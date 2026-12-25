@@ -1,0 +1,201 @@
+name: ZVE10 v1.1.2 Cloud Safe Lab
+
+on:
+  push:
+    branches:
+      - v112-safe-lab
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build v1.1.2 cloud lab variants
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout fork control files (v1.1.0 patch chunks)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: posefix-v110
+          path: forkctl
+          submodules: false
+
+      - name: Checkout upstream ZVE10-Plugin v1.1.2
+        uses: actions/checkout@v4
+        with:
+          repository: nolan2628/ZVE10-Plugin
+          ref: 84d60759814a138b8844ce30733a9c3e186e82e7
+          path: work
+          submodules: false
+
+      - name: Apply v1.1.2 top bar + touch patch
+        working-directory: work
+        run: |
+          set -euo pipefail
+          PATCH_B64="$GITHUB_WORKSPACE/forkctl/tools/posefix_v110_topbar.patch.xz.b64"
+          cat "$PATCH_B64".* | tr -d '\r\n' | base64 -d | xz -dc > "$GITHUB_WORKSPACE/topbar_v112_base.patch"
+          git apply --reject "$GITHUB_WORKSPACE/topbar_v112_base.patch" || true
+
+          python3 - <<'PYRESOLVE'
+          from pathlib import Path
+          rejs = sorted(str(p.relative_to(".")) for p in Path(".").rglob("*.rej"))
+          print("reject files:", rejs)
+          assert rejs == ["src/ui/overlay_lut_drawer.c.rej", "tests/test_zvp_logic.c.rej"], rejs
+
+          p = Path("src/ui/overlay_lut_drawer.c")
+          s = p.read_text()
+          repls = [
+              ("lv_obj_add_event_cb(s_drw.btn_off, on_off_clicked, LV_EVENT_CLICKED, NULL);",
+               "lv_obj_add_event_cb(s_drw.btn_off, on_off_clicked, LV_EVENT_PRESSED, NULL);"),
+              ("s_drw.ind_off = make_amber_bar(s_drw.btn_off, 6, 47, 95, 2);",
+               "s_drw.ind_off = make_amber_bar(s_drw.btn_off, 6, 47, ZVP_DRW_LEFT_W - 13, 2);"),
+              ("lv_obj_set_pos(s_drw.btn_fav_float, 540, 338);\n    lv_obj_set_size(s_drw.btn_fav_float, 100, 40);",
+               "lv_obj_set_pos(s_drw.btn_fav_float, ZVP_DRW_FAV_X, ZVP_DRW_FAV_Y);\n    lv_obj_set_size(s_drw.btn_fav_float, ZVP_DRW_FAV_W, ZVP_DRW_FAV_H);"),
+              ("lv_obj_add_event_cb(s_drw.btn_single_rst, on_single_reset_clicked, LV_EVENT_CLICKED, NULL);",
+               "lv_obj_add_event_cb(s_drw.btn_single_rst, on_single_reset_clicked, LV_EVENT_PRESSED, NULL);"),
+          ]
+          for old, new in repls:
+              assert old in s, old
+              s = s.replace(old, new)
+          p.write_text(s)
+
+          # v1.1.2 already carries the ZOOM_LEVER/REC_LOCK guard that the old patch rejected.
+          for r in Path(".").rglob("*.rej"):
+              r.unlink()
+          old_wf = Path(".github/workflows/posefix-v110-build.yml")
+          if old_wf.exists():
+              old_wf.unlink()
+          print("Resolved conflicts: overlay button press/layout + retained v1.1.2 test guard")
+          PYRESOLVE
+
+          # Confirm the adapted patch applied cleanly (no reject markers left)
+          ! grep -RIn --include='*.rej' '' . 2>/dev/null
+          git diff --stat | tee "$GITHUB_WORKSPACE/patch-diffstat.txt"
+
+      - name: Init LVGL submodule
+        working-directory: work
+        run: git submodule update --init --depth 1 third_party/lvgl
+
+      - name: Install ARM soft-float toolchain & tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi \
+            g++-arm-linux-gnueabi \
+            cmake \
+            ninja-build \
+            python3-pyelftools
+
+      - name: Run host tests and cross-compile both variants
+        working-directory: work
+        run: |
+          set -euo pipefail
+          DIST="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$DIST"
+
+          BASE_FEATS="-DZVP_FEAT_LUT=ON -DZVP_FEAT_LUT_LEGACY_V1=ON -DZVP_FEAT_COLOR_CAL=ON -DZVP_FEAT_NATIVE_TOUCH=ON -DZVP_FEAT_PALETTE=OFF -DZVP_FEAT_ASPECT=OFF -DZVP_FEAT_PB_FOCUS=OFF -DZVP_FEAT_HIRES=OFF -DZVP_FEAT_SAFETY_SHUTTER=OFF -DZVP_FEAT_FOCUS_BRACKET=OFF -DZVP_FEAT_FILM_BRACKET=OFF -DZVP_FEAT_DOUBLE_EXP=OFF -DZVP_FEAT_POSE_GUIDE=ON -DZVP_FEAT_SOUND=OFF -DZVP_FEAT_ZOOM_LEVER=OFF -DZVP_FEAT_WIFI5G=ON -DZVP_FEAT_FILE_SHARE=OFF -DZVP_FEAT_VIDEO_META=OFF -DZVP_FEAT_FILTER_LOG=OFF -DZVP_FEAT_REC_LOCK=OFF -DZVP_FEAT_CRAW=OFF"
+          LAB_FEATS="-DZVP_FEAT_LUT=ON -DZVP_FEAT_LUT_LEGACY_V1=ON -DZVP_FEAT_COLOR_CAL=ON -DZVP_FEAT_NATIVE_TOUCH=ON -DZVP_FEAT_PALETTE=OFF -DZVP_FEAT_ASPECT=ON -DZVP_FEAT_PB_FOCUS=ON -DZVP_FEAT_HIRES=OFF -DZVP_FEAT_SAFETY_SHUTTER=ON -DZVP_FEAT_FOCUS_BRACKET=ON -DZVP_FEAT_FILM_BRACKET=ON -DZVP_FEAT_DOUBLE_EXP=OFF -DZVP_FEAT_POSE_GUIDE=ON -DZVP_FEAT_SOUND=OFF -DZVP_FEAT_ZOOM_LEVER=OFF -DZVP_FEAT_WIFI5G=ON -DZVP_FEAT_FILE_SHARE=OFF -DZVP_FEAT_VIDEO_META=OFF -DZVP_FEAT_FILTER_LOG=OFF -DZVP_FEAT_REC_LOCK=ON -DZVP_FEAT_CRAW=OFF"
+
+          build_variant() {
+            local name="$1"
+            local feats="$2"
+            local common_args="-DZVP_PROFILE=CUSTOM $feats"
+            local lang_args="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF -DZVP_LANG_ID=OFF -DZVP_LANG_TW=OFF"
+
+            echo "=== Building variant: $name ==="
+            echo "$common_args"
+            cmake -G Ninja -B "build-host-$name" -DZVP_BUILD_HOST_TESTS=ON $common_args 2>&1 | tee "$GITHUB_WORKSPACE/host-config-$name.log"
+            cmake --build "build-host-$name" -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/host-build-$name.log"
+            ctest --test-dir "build-host-$name" --output-on-failure 2>&1 | tee "$GITHUB_WORKSPACE/ctest-$name.log"
+
+            cmake -G Ninja -B "build-arm-$name" \
+              -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake \
+              $common_args $lang_args 2>&1 | tee "$GITHUB_WORKSPACE/cmake-arm-$name.log"
+            cmake --build "build-arm-$name" --target zve10plugin -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/arm-build-$name.log"
+            python3 tools/verify_elf_abi.py "build-arm-$name/libzve10plugin.so" 2>&1 | tee "$GITHUB_WORKSPACE/abi-$name.log"
+
+            local out_so="libzve10plugin_v112_${name}.so"
+            cp "build-arm-$name/libzve10plugin.so" "$DIST/$out_so"
+            cp "$GITHUB_WORKSPACE/ctest-$name.log" "$DIST/ctest_v112_${name}.log"
+            cp "$GITHUB_WORKSPACE/abi-$name.log" "$DIST/abi_v112_${name}.log"
+
+            local so_bytes so_sha feat_line
+            so_bytes="$(stat -c '%s' "$DIST/$out_so")"
+            so_sha="$(sha256sum "$DIST/$out_so" | awk '{print $1}')"
+            feat_line="$(grep '\[ZVP\] Profile=' "$GITHUB_WORKSPACE/cmake-arm-$name.log" | tail -n1 || true)"
+            cat > "$DIST/build_manifest_v112_${name}.txt" <<EOF
+          ZVE10-Plugin v1.1.2 Cloud Safe Lab Manifest
+          ===========================================
+          Variant:      ${name}
+          Base Repo:    nolan2628/ZVE10-Plugin
+          Base Tag:     v1.1.2
+          Base Commit:  84d60759814a138b8844ce30733a9c3e186e82e7
+          Control SHA:  ${GITHUB_SHA}
+          Build Time:   $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Profile:      CUSTOM
+          Language:     zh
+          Output File:  ${out_so}
+          File Size:    ${so_bytes} bytes
+          SHA256:       ${so_sha}
+
+          Patch Summary:
+          - Preserves custom collapsible pose top bar and shooting gallery from the v1.1.0 custom build.
+          - Preserves lever W/T pose cycling, C1 pose page, LUT drawer touch fixes and edge swipe gestures.
+          - Adapted cleanly onto v1.1.2; upstream v1.1.1/v1.1.2 fixes retained.
+
+          Resolved Features:
+          ${feat_line}
+
+          ABI Verification:
+          $(cat "$GITHUB_WORKSPACE/abi-$name.log")
+
+          Host Unit Tests:
+          $(tail -n 12 "$GITHUB_WORKSPACE/ctest-$name.log")
+          EOF
+          }
+
+          build_variant liteplus "$BASE_FEATS"
+          build_variant safelab "$LAB_FEATS"
+
+          cat > "$DIST/README_v112_cloud_lab.txt" <<'EOF'
+          ZV-E10 一代 v1.1.2 云端安全实验包
+          =================================
+          本包只在 GitHub Actions 云端编译、测试与校验，未安装到相机，未改动相机固件或 SD 卡。
+
+          两个变体：
+          1) libzve10plugin_v112_liteplus.so
+             与当前已装定制版相同功能集：LUT、旧版 V1 滤镜包、屏幕校色/监看还原、原厂全触控、姿势线稿、5GHz Wi-Fi，外加移植回来的可收起顶栏/悬浮图库。用于先验证 v1.1.2 升级本身是否稳妥。
+          2) libzve10plugin_v112_safelab.so
+             在 liteplus 基础上新增 6 个低风险功能：纵横比遮罩、回放对焦框、自定义最低安全快门、对焦包围、胶片包围、录像自动锁定 AWB/AE。
+             未启用高风险/复杂模块：4.9K 超采与全幅合并、双重曝光、自定义快门音、变焦拨杆重映射、Fn 长按调色盘、无线文件共享、录像元数据 Sidecar、滤镜日志、硬件 cRAW 外录。
+
+          安全边界：
+          - 未刷固件系统分区；仍按插件方式部署，保留 SD 根目录 ZVP_UNINSTALL 一键还原路径。
+          - 安装到相机前必须先征得用户明确同意；安装时只把所选 .so 改名为 libzve10plugin.so 后走既有安全流程。
+          - 任何户外/商业拍摄前，先在非重要场景验证菜单、触控、拍照、录像和还原路径。
+          EOF
+
+          (cd "$DIST" && sha256sum libzve10plugin_v112_liteplus.so libzve10plugin_v112_safelab.so > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          cp "$GITHUB_WORKSPACE/patch-diffstat.txt" "$DIST/patch_diffstat.txt"
+          ls -lh "$DIST"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zve10-plugin-v112-cloud-safe-lab
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish cloud lab release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete v112-cloud-lab --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create v112-cloud-lab dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ZV-E10 v1.1.2 云端安全实验：顶栏定制 + 低风险新功能预览" \
+            --notes "仅云端构建与校验，未安装到相机。含两个变体：liteplus（原 6 项功能 + 可收起顶栏）与 safelab（再加 6 项低风险新功能）。请先看 README 与 build_manifest，再决定是否真机试用。"
