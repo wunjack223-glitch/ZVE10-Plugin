@@ -62,6 +62,62 @@ jobs:
               s = s.replace(old, new)
           p.write_text(s)
 
+          # v1.1.2's ZVP_TR macro requires 7 args (zh,en,vi,ja,th,id,tw);
+          # the v1.1.0 top-bar patch added 15 six-arg calls. Fill in the TW slot.
+          tw_map = {
+              "单视角": "單視角", "图库 %u/%u": "圖庫 %u/%u", "图库": "圖庫",
+              "姿势 ▼": "姿勢 ▼", "< 上姿": "< 上姿", "正面": "正面",
+              "下姿 >": "下姿 >", "收起": "收起", "关闭": "關閉",
+              "姿势库": "姿勢庫", "本套视角": "本套視角", "换包": "換包",
+              "当前没有可选的姿势": "當前沒有可選的姿勢",
+          }
+          pp = Path("src/ui/page_pose.c")
+          ps = pp.read_text()
+          inserts = []
+          i = 0
+          while True:
+              j = ps.find("ZVP_TR(", i)
+              if j < 0:
+                  break
+              if j > 0 and (ps[j - 1].isalnum() or ps[j - 1] == "_"):
+                  i = j + 1
+                  continue
+              k = j + len("ZVP_TR(")
+              depth, in_str, esc, commas = 1, False, False, 0
+              arg_starts = [k]
+              while k < len(ps) and depth > 0:
+                  c = ps[k]
+                  if in_str:
+                      if esc:
+                          esc = False
+                      elif c == "\\":
+                          esc = True
+                      elif c == '"':
+                          in_str = False
+                  else:
+                      if c == '"':
+                          in_str = True
+                      elif c == "(":
+                          depth += 1
+                      elif c == ")":
+                          depth -= 1
+                      elif c == "," and depth == 1:
+                          commas += 1
+                          arg_starts.append(k + 1)
+                  k += 1
+              if commas == 5:
+                  raw = ps[arg_starts[0]:].split(",", 1)[0].strip()
+                  zh = raw[1:-1] if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"' else raw
+                  tw = tw_map.get(zh)
+                  assert tw is not None, zh
+                  inserts.append((k - 1, ', "' + tw + '"'))
+              i = k
+          for pos, text in reversed(inserts):
+              ps = ps[:pos] + text + ps[pos:]
+          pp.write_text(ps)
+          print("Added Traditional Chinese argument to", len(inserts), "ZVP_TR calls in page_pose.c")
+          assert len(inserts) == 15, len(inserts)
+
           # v1.1.2 already carries the ZOOM_LEVER/REC_LOCK guard that the old patch rejected.
           for r in Path(".").rglob("*.rej"):
               r.unlink()
